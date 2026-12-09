@@ -91,6 +91,28 @@ fn tree_groups_tabs_layers_and_detached_blocks() {
     assert!(browser.target().is_none());
 }
 #[test]
+fn tree_handles_windowless_session_views_with_omitted_windows() {
+    let empty = session_tree(
+        &json!({"session_id":"session:empty","label":"rex-attach"}),
+        &json!({"revision":56,"session_id":"session:empty","label":"rex-attach"}),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(empty.id, "session:empty");
+    assert_eq!(empty.name, "rex-attach");
+    assert!(empty.windows.is_empty());
+
+    let detached_only = session_tree(
+        &json!({"session_id":"session:detached","label":"detached"}),
+        &json!({"revision":1,"session_id":"session:detached","label":"detached"}),
+        &[json!({"block_id":"block:d","label":"loose","creator_name":"com.superlogical.terminal","placement":"detached"})],
+    )
+    .unwrap();
+    assert_eq!(detached_only.windows.len(), 1);
+    assert_eq!(detached_only.windows[0].id, "detached");
+    assert_eq!(detached_only.windows[0].blocks.len(), 1);
+}
+#[test]
 fn navigation_enters_columns_and_skips_single_block_column() {
     let mut browser = Browser {
         sessions: vec![fixture()],
