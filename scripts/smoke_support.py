@@ -67,7 +67,7 @@ class Screen:
                 if not match:
                     break
                 raw, _, command = match.groups()
-                args = [int(v or "0") for v in raw.lstrip("?").split(";")]
+                args = [int(v or "0") for v in raw.lstrip("?><=").split(";")]
                 n = args[0] or 1
                 if command in "Hf":
                     self.y = min(self.height - 1, max(0, n - 1))

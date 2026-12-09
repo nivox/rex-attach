@@ -182,9 +182,13 @@ reader or terminal setup. Browser/help rendering avoids cursor-position queries.
 Keyboard input is a byte stream, not semantic `block.event` keyboard events. Unbound input
 and bracketed paste pass through `com.superlogical.terminal.write` as UTF-8;
 partial UTF-8 characters wait for completion and invalid UTF-8 fails. There is no
-application cursor/keypad or terminal keyboard protocol translation. Ctrl-C,
-Ctrl-D and Ctrl-Z typed in raw mode go to the remote program. External SIGINT and
-SIGTERM request exit through the normal cleanup path.
+application cursor/keypad or general keyboard protocol translation, but interactive
+attachment syncs the remote terminal's active Kitty keyboard protocol flags
+(`GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS`) to the outer TTY via a scoped
+`tty::KeyboardGuard` (`CSI > flags u`, `CSI = flags ; 1 u`, `CSI < u`). It suspends
+to legacy mode while modal help is open and pops its single stack frame on detach or
+exit. Ctrl-C, Ctrl-D and Ctrl-Z typed in raw mode go to the remote program. External
+SIGINT and SIGTERM request exit through the normal cleanup path.
 
 Mouse reports are decoded before shortcut matching. The outer terminal uses SGR
 cell reports, with press/release, drag, or all-motion tracking according to the
@@ -213,9 +217,11 @@ not implemented; use the outer terminal's selection override.
 
 Shortcut matching preserves fragmented escapes, bracketed-paste isolation and
 unmatched bytes. It buffers chord sequences with a one-second prefix timeout
-(and an 80 ms partial-token timeout), recognizing CSI-u and xterm modifyOtherKeys
-without globally enabling an extended keyboard mode. Modified punctuation has
-portable literal aliases. Detach/navigation/help preserve trailing bytes in the
+(and an 80 ms partial-token timeout), decoding legacy, xterm modifyOtherKeys, and
+Kitty CSI-u sequences semantically (ignoring key-release and modifier-only tokens
+within chords, masking lock bits, and honoring shifted/associated text) without
+globally enabling an extended keyboard mode. `client.send_prefix` forwards the
+matched prefix token bytes. Modified punctuation has portable literal aliases. Detach/navigation/help preserve trailing bytes in the
 TTY unread buffer. Terminal navigation computes destinations from this client's
 attached block's tab, wraps, skips tabs without terminals, and restores their
 focused terminal or first terminal. A switch restores a fresh stream.
@@ -459,6 +465,7 @@ python3 scripts/live-smoke.py --socket /path/to/rex.sock --mode all --multi-bloc
 python3 scripts/live-smoke.py --socket /path/to/rex.sock --mode session --multi-block-tab --preview-mode auto --kitty-terminal
 python3 scripts/ownership-smoke.py --socket /path/to/rex.sock
 python3 scripts/shortcuts-smoke.py --socket /path/to/rex.sock
+python3 scripts/keyboard-smoke.py --socket /path/to/rex.sock
 python3 scripts/mouse-smoke.py --socket /path/to/rex.sock
 python3 scripts/graphics-smoke.py --socket /path/to/rex.sock --probe-file-media
 python3 scripts/activity-smoke.py --socket /path/to/rex.sock
@@ -485,3 +492,9 @@ forwarding, scrollback search, animated images, non-Kitty image protocols and cl
 integration remain outside the implementation. There is no guarantee of color
 fallback or translation between differing keyboard protocols. Process-exit
 metadata presentation is also unimplemented.
+
+As a possible future improvement, if legacy outer terminals without Kitty keyboard
+protocol support are brought into scope, the startup TTY probe could query `CSI ? u`
+and fall back to translating legacy input sequences (for example via `libghostty-vt`'s
+key encoder or semantic `block.event` keys) when the remote block has Kitty flags
+enabled.

@@ -22,9 +22,28 @@ pub fn defaults() -> Value {
     }})
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Esc,
+    Tab,
+    Space,
+    Char(char),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Chord {
+    key: Key,
+    mods: u8,
+}
+
 #[derive(Clone, Default)]
 pub struct Bindings {
-    encoded: Vec<(Vec<u8>, Action)>,
+    chords: Vec<(Vec<Chord>, Action)>,
     pub display: Vec<(String, Action)>,
 }
 pub struct Config {
@@ -147,7 +166,7 @@ fn build(section: &str, value: &Value) -> Result<Bindings> {
     let mut bindings = BTreeMap::new();
     let mut display = Vec::new();
     for (key, action) in map {
-        let sequences = sequences(&key).with_context(|| format!("shortcut {key:?}"))?;
+        let chords = parse_chords(&key).with_context(|| format!("shortcut {key:?}"))?;
         if action.is_null() {
             continue;
         }
@@ -160,14 +179,12 @@ fn build(section: &str, value: &Value) -> Result<Bindings> {
             "unsupported {section} action: {action}"
         );
         display.push((key.clone(), action));
-        for bytes in sequences {
-            if let Some(old) = bindings.insert(bytes, action) {
-                ensure!(old == action, "conflicting shortcut encodings for {key}");
-            }
+        if let Some(old) = bindings.insert(chords, action) {
+            ensure!(old == action, "conflicting shortcut encodings for {key}");
         }
     }
     Ok(Bindings {
-        encoded: bindings.into_iter().collect(),
+        chords: bindings.into_iter().collect(),
         display,
     })
 }
@@ -180,45 +197,40 @@ pub fn path() -> Result<PathBuf> {
         .context("HOME or XDG_CONFIG_DIR must be set")?;
     Ok(base.join("rex-attach/config.json"))
 }
-fn sequences(key: &str) -> Result<Vec<Vec<u8>>> {
-    let mut result = vec![vec![]];
-    for part in key.split('>') {
-        let variants = chord(part.trim())?;
-        result = result
-            .into_iter()
-            .flat_map(|prefix| {
-                variants
-                    .iter()
-                    .map(move |suffix| [prefix.as_slice(), suffix].concat())
-            })
-            .collect();
-    }
-    Ok(result)
+fn parse_chords(key: &str) -> Result<Vec<Chord>> {
+    key.split('>')
+        .map(|part| parse_chord(part.trim()))
+        .collect()
 }
-fn chord(key: &str) -> Result<Vec<Vec<u8>>> {
-    let named = named_key(key);
-    if let Some(v) = named {
-        return Ok(v);
+fn parse_chord(key: &str) -> Result<Chord> {
+    if let Some(named) = named_key(key) {
+        return Ok(Chord {
+            key: named,
+            mods: 0,
+        });
     }
     if key.chars().count() == 1 {
-        return Ok(vec![key.as_bytes().to_vec()]);
+        return Ok(Chord {
+            key: Key::Char(key.chars().next().unwrap()),
+            mods: 0,
+        });
     }
     modified_key(key)
 }
-fn named_key(key: &str) -> Option<Vec<Vec<u8>>> {
+fn named_key(key: &str) -> Option<Key> {
     match key.to_ascii_lowercase().as_str() {
-        "up" => Some(vec![b"\x1b[A".to_vec(), b"\x1bOA".to_vec()]),
-        "down" => Some(vec![b"\x1b[B".to_vec(), b"\x1bOB".to_vec()]),
-        "right" => Some(vec![b"\x1b[C".to_vec(), b"\x1bOC".to_vec()]),
-        "left" => Some(vec![b"\x1b[D".to_vec(), b"\x1bOD".to_vec()]),
-        "enter" => Some(vec![vec![13], vec![10]]),
-        "esc" | "escape" => Some(vec![vec![27]]),
-        "tab" => Some(vec![vec![9]]),
-        "space" => Some(vec![vec![32]]),
+        "up" => Some(Key::Up),
+        "down" => Some(Key::Down),
+        "right" => Some(Key::Right),
+        "left" => Some(Key::Left),
+        "enter" => Some(Key::Enter),
+        "esc" | "escape" => Some(Key::Esc),
+        "tab" => Some(Key::Tab),
+        "space" => Some(Key::Space),
         _ => None,
     }
 }
-fn modified_key(key: &str) -> Result<Vec<Vec<u8>>> {
+fn modified_key(key: &str) -> Result<Chord> {
     let mut ctrl = false;
     let mut shift = false;
     let mut alt = false;
@@ -234,37 +246,11 @@ fn modified_key(key: &str) -> Result<Vec<Vec<u8>>> {
     let letter = parts.last().unwrap();
     ensure!(letter.chars().count() == 1, "unknown key {key}");
     let c = letter.chars().next().unwrap();
-    let mods = 1 + u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
-    let mut variants = vec![
-        format!("\x1b[{};{mods}u", c as u32).into_bytes(),
-        format!("\x1b[27;{mods};{}~", c as u32).into_bytes(),
-    ];
-    if ctrl && !shift && c.is_ascii() && (b'@'..=b'_').contains(&(c.to_ascii_uppercase() as u8)) {
-        let mut bytes = vec![(c.to_ascii_uppercase() as u8) & 31];
-        if alt {
-            bytes.insert(0, 27);
-        }
-        variants.push(bytes);
-    } else if !ctrl && c.is_ascii() {
-        let mut bytes = vec![if shift {
-            c.to_ascii_uppercase() as u8
-        } else {
-            c as u8
-        }];
-        if alt {
-            bytes.insert(0, 27);
-        }
-        variants.push(bytes);
-    }
-    // Terminals may report the shifted symbol rather than the physical key.
-    if ctrl && shift && matches!(c, '\'' | '5') {
-        let shifted = if c == '\'' { '"' } else { '%' };
-        for modifier in [5, 6] {
-            variants.push(format!("\x1b[{};{modifier}u", shifted as u32).into_bytes());
-            variants.push(format!("\x1b[27;{modifier};{}~", shifted as u32).into_bytes());
-        }
-    }
-    Ok(variants)
+    let mods = u8::from(shift) + 2 * u8::from(alt) + 4 * u8::from(ctrl);
+    Ok(Chord {
+        key: Key::Char(c.to_ascii_lowercase()),
+        mods,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -282,10 +268,15 @@ impl Event {
         }
     }
 }
+pub fn first_token(bytes: &[u8]) -> &[u8] {
+    &bytes[..token_len(bytes).unwrap_or(bytes.len())]
+}
+
 pub struct Matcher {
     bindings: Bindings,
     buffer: Vec<u8>,
-    pending: Vec<u8>,
+    pending_steps: Vec<Vec<Chord>>,
+    pending_raw: Vec<u8>,
     paste: bool,
     discard_mouse: bool,
 }
@@ -294,13 +285,15 @@ impl Matcher {
         Self {
             bindings: bindings.clone(),
             buffer: vec![],
-            pending: vec![],
+            pending_steps: vec![],
+            pending_raw: vec![],
             paste: false,
             discard_mouse: false,
         }
     }
     pub fn remaining(&mut self) -> Vec<u8> {
-        let mut rest = std::mem::take(&mut self.pending);
+        self.pending_steps.clear();
+        let mut rest = std::mem::take(&mut self.pending_raw);
         if self.buffer.starts_with(b"\x1b[<") || self.buffer.starts_with(b"\x1b[M") {
             self.buffer.clear();
         }
@@ -311,7 +304,7 @@ impl Matcher {
         std::time::Duration::from_millis(if self.buffer.is_empty() { 1000 } else { 80 })
     }
     pub fn waiting(&self) -> bool {
-        !self.buffer.is_empty() || !self.pending.is_empty()
+        !self.buffer.is_empty() || !self.pending_raw.is_empty()
     }
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Event> {
         self.buffer.extend_from_slice(bytes);
@@ -345,23 +338,7 @@ impl Matcher {
                 }
                 continue;
             }
-            self.pending.extend_from_slice(&token);
-            let exact = self
-                .bindings
-                .encoded
-                .iter()
-                .find(|(key, _)| *key == self.pending);
-            let longer =
-                self.bindings.encoded.iter().any(|(key, _)| {
-                    key.len() > self.pending.len() && key.starts_with(&self.pending)
-                });
-            if !longer {
-                if let Some((_, action)) = exact {
-                    events.push(Event::Action(*action, std::mem::take(&mut self.pending)));
-                } else {
-                    self.flush(&mut events);
-                }
-            }
+            self.push_token(token, &mut events);
         }
         if !self.paste && self.buffer.starts_with(b"\x1b[<") && self.buffer.len() > 64 {
             self.buffer.clear();
@@ -369,9 +346,49 @@ impl Matcher {
         }
         events
     }
+    fn push_token(&mut self, token: Vec<u8>, events: &mut Vec<Event>) {
+        match decode_token(&token) {
+            Token::IgnoreInChord => {
+                if self.pending_steps.is_empty() {
+                    events.push(Event::Raw(token));
+                } else {
+                    self.pending_raw.extend_from_slice(&token);
+                }
+            }
+            Token::Chords(candidates) => {
+                self.pending_steps.push(candidates);
+                self.pending_raw.extend_from_slice(&token);
+                let exact = self
+                    .bindings
+                    .chords
+                    .iter()
+                    .find(|(chords, _)| chords_match(chords, &self.pending_steps));
+                let longer = self.bindings.chords.iter().any(|(chords, _)| {
+                    chords.len() > self.pending_steps.len()
+                        && chords_match(&chords[..self.pending_steps.len()], &self.pending_steps)
+                });
+                if !longer {
+                    if let Some((_, action)) = exact {
+                        self.pending_steps.clear();
+                        events.push(Event::Action(
+                            *action,
+                            std::mem::take(&mut self.pending_raw),
+                        ));
+                    } else {
+                        self.flush(events);
+                    }
+                }
+            }
+            Token::Other => {
+                self.pending_raw.extend_from_slice(&token);
+                self.flush(events);
+            }
+        }
+    }
     fn flush(&mut self, events: &mut Vec<Event>) {
-        if !self.pending.is_empty() {
-            events.push(Event::Raw(std::mem::take(&mut self.pending)));
+        self.pending_steps.clear();
+        if !self.pending_raw.is_empty() {
+            events.push(Event::Raw(std::mem::take(&mut self.pending_raw)));
         }
     }
     pub fn timeout(&mut self) -> Vec<Event> {
@@ -381,20 +398,239 @@ impl Matcher {
             self.flush(&mut events);
             return events;
         }
-        self.pending.append(&mut self.buffer);
         let mut events = vec![];
-        if let Some((_, action)) = self
-            .bindings
-            .encoded
-            .iter()
-            .find(|(key, _)| *key == self.pending)
-        {
-            events.push(Event::Action(*action, std::mem::take(&mut self.pending)));
-        } else {
+        if self.buffer == b"\x1b" {
+            let esc = std::mem::take(&mut self.buffer);
+            self.push_token(esc, &mut events);
             self.flush(&mut events);
+            return events;
         }
+        self.pending_raw.append(&mut self.buffer);
+        self.flush(&mut events);
         events
     }
+}
+
+enum Token {
+    IgnoreInChord,
+    Chords(Vec<Chord>),
+    Other,
+}
+
+fn chords_match(binding: &[Chord], steps: &[Vec<Chord>]) -> bool {
+    binding.len() == steps.len()
+        && binding
+            .iter()
+            .zip(steps)
+            .all(|(expected, candidates)| candidates.contains(expected))
+}
+
+fn decode_token(token: &[u8]) -> Token {
+    if token.starts_with(b"\x1b[") && token.len() >= 3 {
+        return decode_csi(token);
+    }
+    if token.starts_with(b"\x1bO") && token.len() == 3 {
+        return arrow_key(token[2])
+            .map(|key| Token::Chords(vec![Chord { key, mods: 0 }]))
+            .unwrap_or(Token::Other);
+    }
+    if token.len() == 2 && token[0] == 27 {
+        let b = token[1];
+        if (1..=26).contains(&b) {
+            return Token::Chords(vec![Chord {
+                key: Key::Char((b + 96) as char),
+                mods: 6,
+            }]);
+        }
+        if (0x20..=0x7e).contains(&b) {
+            let c = b as char;
+            let mut out = vec![Chord {
+                key: Key::Char(c),
+                mods: 2,
+            }];
+            if c.is_ascii_uppercase() {
+                out.push(Chord {
+                    key: Key::Char(c.to_ascii_lowercase()),
+                    mods: 3,
+                });
+            }
+            return Token::Chords(out);
+        }
+        return Token::Other;
+    }
+    if token.len() == 1 {
+        let b = token[0];
+        let chord = match b {
+            9 => Chord {
+                key: Key::Tab,
+                mods: 0,
+            },
+            10 | 13 => Chord {
+                key: Key::Enter,
+                mods: 0,
+            },
+            27 => Chord {
+                key: Key::Esc,
+                mods: 0,
+            },
+            32 => Chord {
+                key: Key::Space,
+                mods: 0,
+            },
+            1..=26 => Chord {
+                key: Key::Char((b + 96) as char),
+                mods: 4,
+            },
+            _ if b < 128 => Chord {
+                key: Key::Char(b as char),
+                mods: 0,
+            },
+            _ => return Token::Other,
+        };
+        return Token::Chords(vec![chord]);
+    }
+    if let Ok(s) = std::str::from_utf8(token)
+        && s.chars().count() == 1
+    {
+        return Token::Chords(vec![Chord {
+            key: Key::Char(s.chars().next().unwrap()),
+            mods: 0,
+        }]);
+    }
+    Token::Other
+}
+
+fn arrow_key(final_byte: u8) -> Option<Key> {
+    match final_byte {
+        b'A' => Some(Key::Up),
+        b'B' => Some(Key::Down),
+        b'C' => Some(Key::Right),
+        b'D' => Some(Key::Left),
+        _ => None,
+    }
+}
+
+fn decode_csi(token: &[u8]) -> Token {
+    let final_byte = *token.last().unwrap();
+    let body = match std::str::from_utf8(&token[2..token.len() - 1]) {
+        Ok(s) => s,
+        Err(_) => return Token::Other,
+    };
+    if let Some(key) = arrow_key(final_byte) {
+        if body.is_empty() {
+            return Token::Chords(vec![Chord { key, mods: 0 }]);
+        }
+        let Some((mods, event)) = parse_mods_event(body.split(';').nth(1).unwrap_or("1")) else {
+            return Token::Other;
+        };
+        if event == 3 {
+            return Token::IgnoreInChord;
+        }
+        return mods
+            .map(|m| Token::Chords(vec![Chord { key, mods: m }]))
+            .unwrap_or(Token::Other);
+    }
+    if final_byte == b'~' {
+        let mut parts = body.split(';');
+        if parts.next() == Some("27")
+            && let (Some(mods_s), Some(cp_s)) = (parts.next(), parts.next())
+            && let (Some((mods, event)), Ok(cp)) = (parse_mods_event(mods_s), cp_s.parse::<u32>())
+        {
+            if event == 3 {
+                return Token::IgnoreInChord;
+            }
+            if let (Some(m), Some(c)) = (mods, char::from_u32(cp)) {
+                return csi_u_chords(c, None, None, m);
+            }
+        }
+        return Token::Other;
+    }
+    if final_byte != b'u' {
+        return Token::Other;
+    }
+    let mut parts = body.split(';');
+    let mut key_parts = parts.next().unwrap_or("").split(':');
+    let Ok(cp) = key_parts.next().unwrap_or("").parse::<u32>() else {
+        return Token::Other;
+    };
+    if (57441..=57454).contains(&cp) {
+        return Token::IgnoreInChord;
+    }
+    let shifted_cp = key_parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .and_then(char::from_u32);
+    let mods_part = parts.next().unwrap_or("1");
+    let Some((mods, event)) = parse_mods_event(mods_part) else {
+        return Token::Other;
+    };
+    if event == 3 {
+        return Token::IgnoreInChord;
+    }
+    let Some(m) = mods else {
+        return Token::Other;
+    };
+    let text_char = parts.next().and_then(|s| {
+        let mut cps = s.split(':').filter(|p| !p.is_empty());
+        let first = cps.next()?.parse::<u32>().ok()?;
+        if cps.next().is_some() {
+            return None;
+        }
+        char::from_u32(first)
+    });
+    let Some(c) = char::from_u32(cp) else {
+        return Token::Other;
+    };
+    csi_u_chords(c, shifted_cp, text_char, m)
+}
+
+fn parse_mods_event(part: &str) -> Option<(Option<u8>, u8)> {
+    let mut sub = part.split(':');
+    let raw_mods = if part.is_empty() {
+        1
+    } else {
+        sub.next()?.parse::<u32>().ok()?
+    };
+    let event = match sub.next() {
+        Some(e) if !e.is_empty() => e.parse::<u8>().ok()?,
+        _ => 1,
+    };
+    let bits = raw_mods.saturating_sub(1);
+    let mods = if (bits & 0x38) != 0 {
+        None
+    } else {
+        Some((bits & 0x07) as u8)
+    };
+    Some((mods, event))
+}
+
+fn csi_u_chords(c: char, shifted: Option<char>, text: Option<char>, mods: u8) -> Token {
+    if mods == 0 {
+        let key = match c as u32 {
+            27 => Key::Esc,
+            13 => Key::Enter,
+            9 => Key::Tab,
+            32 => Key::Space,
+            _ => Key::Char(c),
+        };
+        return Token::Chords(vec![Chord { key, mods: 0 }]);
+    }
+    let mut out = vec![Chord {
+        key: Key::Char(c.to_ascii_lowercase()),
+        mods,
+    }];
+    if mods == 1 {
+        for sym in [shifted, text, (!c.is_ascii_lowercase()).then_some(c)]
+            .into_iter()
+            .flatten()
+        {
+            out.push(Chord {
+                key: Key::Char(sym),
+                mods: 0,
+            });
+        }
+    }
+    Token::Chords(out)
 }
 fn token_len(bytes: &[u8]) -> Option<usize> {
     let &first = bytes.first()?;
@@ -569,5 +805,93 @@ mod tests {
         assert!(!disabled.title);
         assert!(Config::parse(json!({"clipboard": "false"})).is_err());
         assert!(Config::parse(json!({"title": "false"})).is_err());
+    }
+
+    #[test]
+    fn kitty_keyboard_protocol_chords_and_releases() {
+        let config = Config::parse(Value::Null).unwrap();
+        let mut m = Matcher::new(&config.terminal);
+
+        // REPORT_EVENTS + modifier-only release between Ctrl+B and d
+        assert_eq!(
+            m.feed(b"\x1b[98;5:1u\x1b[98;5:3u\x1b[57442;1:3u\x1b[100;1:1u"),
+            vec![Event::Action(
+                "client.detach".into(),
+                b"\x1b[98;5:1u\x1b[98;5:3u\x1b[57442;1:3u\x1b[100;1:1u".to_vec()
+            )]
+        );
+
+        // Failed chord with intervening release preserves all raw bytes in order
+        assert_eq!(
+            m.feed(b"\x1b[98;5:1u\x1b[98;5:3u\x1b[122;1:1u"),
+            vec![Event::Raw(
+                b"\x1b[98;5:1u\x1b[98;5:3u\x1b[122;1:1u".to_vec()
+            )]
+        );
+
+        // Idle key-release and idle modifier-only key pass through immediately
+        assert_eq!(
+            m.feed(b"\x1b[115;3:3u"),
+            vec![Event::Raw(b"\x1b[115;3:3u".to_vec())]
+        );
+        assert_eq!(
+            m.feed(b"\x1b[57442;5u"),
+            vec![Event::Raw(b"\x1b[57442;5u".to_vec())]
+        );
+
+        // REPORT_ALTERNATES / REPORT_ASSOCIATED shifted symbols
+        assert_eq!(
+            m.feed(b"\x1b[98;5u\x1b[47:63;2;63u"),
+            vec![Event::Action(
+                "client.shortcuts".into(),
+                b"\x1b[98;5u\x1b[47:63;2;63u".to_vec()
+            )]
+        );
+        assert_eq!(
+            m.feed(b"\x1b[98;5u\x1b[39:34;2;34u"),
+            vec![Event::Action(
+                "pane.split.down".into(),
+                b"\x1b[98;5u\x1b[39:34;2;34u".to_vec()
+            )]
+        );
+        assert_eq!(
+            m.feed(b"\x1b[98;5u\x1b[53:37;2;37u"),
+            vec![Event::Action(
+                "pane.split.right".into(),
+                b"\x1b[98;5u\x1b[53:37;2;37u".to_vec()
+            )]
+        );
+
+        // Lock modifier bits (NumLock=128, CapsLock=64) are ignored
+        assert_eq!(
+            m.feed(b"\x1b[98;133u\x1b[100;129u"),
+            vec![Event::Action(
+                "client.detach".into(),
+                b"\x1b[98;133u\x1b[100;129u".to_vec()
+            )]
+        );
+
+        // Super/Hyper/Meta modifiers (mods & 0x38 != 0) do NOT match ctrl+b
+        assert_eq!(
+            m.feed(b"\x1b[98;13u"),
+            vec![Event::Raw(b"\x1b[98;13u".to_vec())]
+        );
+
+        // Browser named keys in Kitty mode
+        let mut bm = Matcher::new(&config.browser);
+        assert_eq!(
+            bm.feed(b"\x1b[27u"),
+            vec![Event::Action(
+                "client.browser.exit".into(),
+                b"\x1b[27u".to_vec()
+            )]
+        );
+        assert_eq!(
+            bm.feed(b"\x1b[13u"),
+            vec![Event::Action(
+                "client.browser.choose".into(),
+                b"\x1b[13u".to_vec()
+            )]
+        );
     }
 }

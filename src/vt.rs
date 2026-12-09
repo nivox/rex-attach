@@ -350,6 +350,7 @@ impl Terminal {
     terminal_values! {
         cols:u16=>COLS, rows:u16=>ROWS,width_px:u32=>WIDTH_PX,height_px:u32=>HEIGHT_PX,
         is_mouse_tracking:bool=>MOUSE_TRACKING,is_viewport_active:bool=>VIEWPORT_ACTIVE,
+        kitty_keyboard_flags:u8=>KITTY_KEYBOARD_FLAGS,
     }
     #[cfg(test)]
     terminal_values! {
@@ -595,5 +596,26 @@ mod tests {
             Some("https://example.com")
         );
         assert_eq!(term.hyperlink_uri(5, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn kitty_keyboard_flags_track_stack_and_survive_snapshot() {
+        let mut term = terminal();
+        assert_eq!(term.kitty_keyboard_flags().unwrap(), 0);
+        term.vt_write(b"\x1b[>1u");
+        assert_eq!(term.kitty_keyboard_flags().unwrap(), 1);
+        term.vt_write(b"\x1b[>31u");
+        assert_eq!(term.kitty_keyboard_flags().unwrap(), 31);
+        term.vt_write(b"\x1b[=5;1u");
+        assert_eq!(term.kitty_keyboard_flags().unwrap(), 5);
+
+        let encoded = snapshot::encode(&term).unwrap();
+        let restored = snapshot::decode(&encoded, 1024 * 1024).unwrap();
+        assert_eq!(restored.kitty_keyboard_flags().unwrap(), 5);
+
+        term.vt_write(b"\x1b[<u");
+        assert_eq!(term.kitty_keyboard_flags().unwrap(), 1);
+        term.vt_write(b"\x1b[<u");
+        assert_eq!(term.kitty_keyboard_flags().unwrap(), 0);
     }
 }

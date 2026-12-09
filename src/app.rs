@@ -273,6 +273,7 @@ async fn interactive(
     let bindings = &config.shortcuts.terminal;
     let backend = config.renderer;
     let mut mouse = tty::MouseGuard::enter(false)?;
+    let mut keyboard = tty::KeyboardGuard::new();
     let mut tick = tokio::time::interval(Duration::from_millis(16));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut renderer = terminal::Renderer::new(backend)?.with_graphics(config.graphics)?;
@@ -288,6 +289,7 @@ async fn interactive(
     let mut bytes = [0u8; 4096];
     loop {
         mouse.track(state.terminal()?)?;
+        keyboard.track(state.terminal()?)?;
         let events = tokio::select! {
             bytes = stream::next_binary(data) => { state.feed(&bytes?)?; dirty = true; None }
             value = control.next_event() => { let _ = value?; None }
@@ -328,6 +330,7 @@ async fn interactive(
                     TerminalAction::Navigate(flow) => return Ok(flow),
                     TerminalAction::Help => {
                         renderer.clear_images()?;
+                        keyboard.suspend()?;
                         if !help::show_terminal(
                             &config.shortcuts,
                             input_tty,
@@ -343,6 +346,7 @@ async fn interactive(
                         renderer =
                             terminal::Renderer::new(backend)?.with_graphics(config.graphics)?;
                         mouse.resume(state.terminal()?)?;
+                        keyboard.track(state.terminal()?)?;
                         dimensions = tty::size()?;
                         dirty = true;
                         keys = shortcuts::Matcher::new(bindings);
@@ -436,8 +440,10 @@ async fn terminal_events(
                 input.mouse(mouse, target, control).await?;
             }
             shortcuts::Event::Raw(bytes) => input.bytes.extend(bytes),
-            shortcuts::Event::Action(action, _) if action == "client.send_prefix" => {
-                input.bytes.push(2)
+            shortcuts::Event::Action(action, bytes) if action == "client.send_prefix" => {
+                input
+                    .bytes
+                    .extend_from_slice(shortcuts::first_token(&bytes));
             }
             shortcuts::Event::Action(action, _) => {
                 input.release(target, control).await?;

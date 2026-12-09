@@ -167,6 +167,60 @@ impl Drop for MouseGuard {
     }
 }
 
+/// Syncs remote Kitty keyboard protocol flags to the outer TTY using a single
+/// stack frame (`CSI > flags u`, `CSI = flags ; 1 u`, `CSI < u`).
+#[derive(Default)]
+pub struct KeyboardGuard {
+    pushed: bool,
+    flags: u8,
+}
+impl KeyboardGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn track(&mut self, terminal: &crate::vt::Terminal) -> anyhow::Result<()> {
+        self.set_flags(terminal.kitty_keyboard_flags()?)?;
+        Ok(())
+    }
+    pub fn suspend(&mut self) -> io::Result<()> {
+        self.set_flags(0)
+    }
+    pub fn set_flags(&mut self, flags: u8) -> io::Result<()> {
+        let mut out = io::stdout().lock();
+        self.write_flags(flags, &mut out)?;
+        out.flush()
+    }
+    fn write_flags(&mut self, flags: u8, out: &mut impl Write) -> io::Result<()> {
+        let flags = flags & 0x1f;
+        if self.flags == flags {
+            return Ok(());
+        }
+        if flags == 0 {
+            if self.pushed {
+                out.write_all(b"\x1b[<u")?;
+                self.pushed = false;
+                self.flags = 0;
+            }
+        } else if !self.pushed {
+            write!(out, "\x1b[>{flags}u")?;
+            self.pushed = true;
+            self.flags = flags;
+        } else {
+            write!(out, "\x1b[={flags};1u")?;
+            self.flags = flags;
+        }
+        Ok(())
+    }
+}
+impl Drop for KeyboardGuard {
+    fn drop(&mut self) {
+        if self.pushed {
+            let _ = io::stdout().write_all(b"\x1b[<u");
+            let _ = io::stdout().flush();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +299,38 @@ mod tests {
             }
         }
         writer.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn keyboard_guard_pushes_updates_and_pops_single_frame() -> io::Result<()> {
+        let mut guard = KeyboardGuard::new();
+        let mut out = Vec::new();
+        guard.write_flags(0, &mut out)?;
+        assert!(out.is_empty());
+
+        guard.write_flags(1, &mut out)?;
+        assert_eq!(out, b"\x1b[>1u");
+        out.clear();
+
+        guard.write_flags(1, &mut out)?;
+        assert!(out.is_empty());
+
+        guard.write_flags(31, &mut out)?;
+        assert_eq!(out, b"\x1b[=31;1u");
+        out.clear();
+
+        guard.write_flags(1, &mut out)?;
+        assert_eq!(out, b"\x1b[=1;1u");
+        out.clear();
+
+        guard.write_flags(0, &mut out)?;
+        assert_eq!(out, b"\x1b[<u");
+        out.clear();
+
+        // Bits above 0x1f are masked off; 0xe5 & 0x1f == 5.
+        guard.write_flags(0xe5, &mut out)?;
+        assert_eq!(out, b"\x1b[>5u");
         Ok(())
     }
 }
