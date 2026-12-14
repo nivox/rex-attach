@@ -9,7 +9,14 @@ pub struct Input(
 
 impl Input {
     pub fn open() -> io::Result<Self> {
-        let file = open_input(std::path::Path::new("/dev/tty"))?;
+        // macOS kqueue rejects /dev/tty with EINVAL, so open the terminal device
+        // behind stdin by name and keep /dev/tty as the fallback.
+        let path = terminal_path(0).unwrap_or_else(|_| "/dev/tty".into());
+        Self::open_path(&path)
+    }
+
+    fn open_path(path: &std::path::Path) -> io::Result<Self> {
+        let file = open_input(path)?;
         // SAFETY: this registration owns the independently opened nonblocking
         // descriptor, and all reads go through readiness checks below.
         let fd = unsafe { tokio::io::unix::AsyncFd::register(file) }.map_err(io::Error::other)?;
@@ -37,6 +44,18 @@ impl Input {
             }
         }
     }
+}
+
+fn terminal_path(fd: std::os::fd::RawFd) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut name = [0u8; 1024];
+    // SAFETY: the name buffer is writable for its length.
+    let error = unsafe { libc::ttyname_r(fd, name.as_mut_ptr().cast(), name.len()) };
+    if error != 0 {
+        return Err(io::Error::from_raw_os_error(error));
+    }
+    let name = std::ffi::CStr::from_bytes_until_nul(&name).map_err(io::Error::other)?;
+    Ok(std::ffi::OsStr::from_bytes(name.to_bytes()).into())
 }
 
 fn open_input(path: &std::path::Path) -> io::Result<File> {
@@ -238,8 +257,8 @@ mod tests {
                 &mut master,
                 &mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
         } < 0
         {
@@ -248,18 +267,7 @@ mod tests {
         // SAFETY: openpty returned two uniquely owned descriptors.
         let mut master = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
-        let mut name = [0u8; 1024];
-        // SAFETY: the name buffer is writable for its length.
-        let error =
-            unsafe { libc::ttyname_r(slave.as_raw_fd(), name.as_mut_ptr().cast(), name.len()) };
-        if error != 0 {
-            return Err(io::Error::from_raw_os_error(error));
-        }
-        let name = std::ffi::CStr::from_bytes_until_nul(&name)
-            .unwrap()
-            .to_str()
-            .unwrap();
-        let input = open_input(std::path::Path::new(name))?;
+        let input = open_input(&terminal_path(slave.as_raw_fd())?)?;
         // dup intentionally models shells sharing stdin/stdout file descriptions.
         let mut output = slave.try_clone()?;
         let flags = |file: &File| unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
@@ -299,6 +307,37 @@ mod tests {
             }
         }
         writer.join().unwrap()?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn input_reads_from_terminal_opened_by_name() -> io::Result<()> {
+        let mut master = -1;
+        let mut slave = -1;
+        // SAFETY: valid output pointers; null parameters request default PTY settings.
+        if unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } < 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openpty returned two uniquely owned descriptors.
+        let mut master = unsafe { File::from_raw_fd(master) };
+        let slave = unsafe { File::from_raw_fd(slave) };
+        // Registration with the reactor (kqueue on macOS) must accept the device.
+        let mut input = Input::open_path(&terminal_path(slave.as_raw_fd())?)?;
+        master.write_all(b"x\n")?;
+        let mut buffer = [0u8; 8];
+        let n = tokio::time::timeout(Duration::from_secs(5), input.read(&mut buffer))
+            .await
+            .map_err(io::Error::other)??;
+        assert_eq!(&buffer[..n], b"x\n");
         Ok(())
     }
 
