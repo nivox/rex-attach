@@ -76,6 +76,10 @@ fn candidates(mut env: impl FnMut(&str) -> Option<OsString>) -> Vec<PathBuf> {
         "/run/user/{}/rex/server.sock",
         unsafe { libc::geteuid() }
     )));
+    #[cfg(target_os = "macos")]
+    if let Some(home) = directory("HOME") {
+        paths.push(home.join("Library/Application Support/rex/server.sock"));
+    }
     if let Some(state) = directory("XDG_STATE_HOME")
         .or_else(|| directory("HOME").map(|home| home.join(".local/state")))
     {
@@ -266,6 +270,12 @@ mod tests {
         assert_eq!(
             paths.last().unwrap(),
             &PathBuf::from("/run/rex/server.sock")
+        );
+        assert_eq!(
+            paths.contains(&PathBuf::from(
+                "/home/test/Library/Application Support/rex/server.sock"
+            )),
+            cfg!(target_os = "macos")
         );
     }
 

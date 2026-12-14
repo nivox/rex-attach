@@ -183,6 +183,7 @@ The server is selected in this order:
    | Nonempty `REX_RUNTIME_DIR` | `$REX_RUNTIME_DIR/server.sock` |
    | Nonempty `XDG_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/rex/server.sock` |
    | Linux user runtime fallback | `/run/user/<effective-uid>/rex/server.sock` |
+   | macOS user fallback | `~/Library/Application Support/rex/server.sock` |
    | State fallback | `$XDG_STATE_HOME/rex/run/server.sock`, or `~/.local/state/rex/run/server.sock` when `XDG_STATE_HOME` is unset or empty |
    | Shared server | `/run/rex/server.sock` |
 
