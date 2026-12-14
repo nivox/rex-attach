@@ -124,8 +124,11 @@ it waits for completion before reporting the error, preserving control ordering.
 
 The restored snapshot and ordered stream are authoritative. A requested resize
 does not optimistically reflow the local emulator; the server's resize record
-does. SIGWINCH submits new dimensions. Ownership is taken once per attachment,
-without repeatedly reclaiming it from another client. Rex shares the block's size
+does. SIGWINCH submits new dimensions. Ownership is taken on attach and again
+whenever the outer terminal reports focus-in (DECSET 1004), which also resubmits
+its size, so the block follows the terminal the user is looking at; it is never
+reclaimed on a timer or in reaction to another client. Focus reports reach the
+remote application only when it enabled focus reporting. Rex shares the block's size
 across viewers and restores the next claimant's requested size on release.
 The hidden `--take` option remains a compatibility alias for the default behavior.
 

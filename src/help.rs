@@ -41,6 +41,7 @@ impl Help {
                 }
                 return false;
             }
+            Event::Focus(_) => return false,
             Event::Action(a, b) => (Some(a), b),
             Event::Raw(b) => (None, b),
         };
@@ -181,6 +182,9 @@ pub async fn show_terminal(
         };
         for event in events {
             dirty = true;
+            if event == Event::Focus(true) {
+                crate::session::reclaim(target, control).await?;
+            }
             if help.feed(event, row_count(&config.browser, bindings)) {
                 return Ok(true);
             }

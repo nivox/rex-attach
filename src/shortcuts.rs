@@ -258,6 +258,8 @@ pub enum Event {
     Raw(Vec<u8>),
     Action(Action, Vec<u8>),
     Mouse(crate::mouse::Mouse),
+    /// Outer terminal focus report (DECSET 1004): `true` for focus-in.
+    Focus(bool),
 }
 impl Event {
     pub fn bytes(self) -> Vec<u8> {
@@ -265,6 +267,8 @@ impl Event {
             Self::Raw(b) | Self::Action(_, b) => b,
             // Mouse input belongs to the screen where it was received.
             Self::Mouse(_) => vec![],
+            // Focus belongs to the outer terminal that reported it.
+            Self::Focus(_) => vec![],
         }
     }
 }
@@ -329,6 +333,11 @@ impl Matcher {
                     self.paste = false;
                 }
                 events.push(Event::Raw(token));
+                continue;
+            }
+            if let Some(focused) = focus_report(&token) {
+                // Focus changes do not interrupt a pending chord.
+                events.push(Event::Focus(focused));
                 continue;
             }
             if token.starts_with(b"\x1b[<") || token.starts_with(b"\x1b[M") {
@@ -632,6 +641,14 @@ fn csi_u_chords(c: char, shifted: Option<char>, text: Option<char>, mods: u8) ->
     }
     Token::Chords(out)
 }
+fn focus_report(token: &[u8]) -> Option<bool> {
+    match token {
+        b"\x1b[I" => Some(true),
+        b"\x1b[O" => Some(false),
+        _ => None,
+    }
+}
+
 fn token_len(bytes: &[u8]) -> Option<usize> {
     let &first = bytes.first()?;
     if first == 27 {
@@ -767,6 +784,30 @@ mod tests {
         );
         assert!(Config::parse(json!({"shortcuts":{"terminal":{"x":"pane.close"}}})).is_err());
         assert!(Config::parse(json!({"shortcuts":{"browser":{"badkey":"client.close"}}})).is_err());
+    }
+    #[test]
+    fn focus_reports_are_events_and_keep_pending_chords() {
+        let config = Config::parse(Value::Null).unwrap();
+        let mut m = Matcher::new(&config.terminal);
+        assert_eq!(
+            m.feed(b"a\x1b[I"),
+            vec![Event::Raw(b"a".to_vec()), Event::Focus(true)]
+        );
+        assert_eq!(m.feed(b"\x02\x1b[O"), vec![Event::Focus(false)]);
+        assert_eq!(
+            m.feed(b"d"),
+            vec![Event::Action("client.detach".into(), b"\x02d".to_vec())]
+        );
+        assert!(m.feed(b"\x1b[").is_empty());
+        assert_eq!(m.feed(b"I"), vec![Event::Focus(true)]);
+        assert_eq!(
+            m.feed(b"\x1b[200~\x1b[I\x1b[201~"),
+            vec![
+                Event::Raw(b"\x1b[200~".to_vec()),
+                Event::Raw(b"\x1b[I".to_vec()),
+                Event::Raw(b"\x1b[201~".to_vec())
+            ]
+        );
     }
     #[test]
     fn fragmented_prefixes_modified_keys_and_passthrough() {

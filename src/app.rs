@@ -274,6 +274,7 @@ async fn interactive(
     let backend = config.renderer;
     let mut mouse = tty::MouseGuard::enter(false)?;
     let mut keyboard = tty::KeyboardGuard::new();
+    let _focus = tty::FocusGuard::enter()?;
     let mut tick = tokio::time::interval(Duration::from_millis(16));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut renderer = terminal::Renderer::new(backend)?.with_graphics(config.graphics)?;
@@ -440,6 +441,12 @@ async fn terminal_events(
                 input.mouse(mouse, target, control).await?;
             }
             shortcuts::Event::Raw(bytes) => input.bytes.extend(bytes),
+            shortcuts::Event::Focus(true) => {
+                // Keep earlier input ordered before reclaiming the block.
+                send_input(&mut input.bytes, target, control).await?;
+                crate::session::reclaim(target, control).await?;
+            }
+            shortcuts::Event::Focus(false) => {}
             shortcuts::Event::Action(action, bytes) if action == "client.send_prefix" => {
                 input
                     .bytes

@@ -148,6 +148,14 @@ pub fn route_input(
                     routed.push(Event::Raw(arrow.to_vec()));
                 }
             }
+        } else if let Event::Focus(focused) = event {
+            // Forward the report only to applications that requested it.
+            if terminal.mode(Mode::FOCUS_EVENT)? {
+                routed.push(Event::Raw(
+                    if focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec(),
+                ));
+            }
+            routed.push(event);
         } else {
             terminal.scroll_viewport(ScrollViewport::Bottom);
             routed.push(event);
@@ -450,6 +458,41 @@ mod tests {
             let clear = renderer.graphics.as_mut().unwrap().clear();
             display.vt_write(clear.as_bytes());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn focus_routing_forwards_reports_only_when_requested() -> Result<()> {
+        use crate::shortcuts::Event;
+        let mut terminal = Terminal::new(TerminalOptions {
+            cols: 20,
+            rows: 4,
+            ..Default::default()
+        })?;
+        for n in 0..10 {
+            terminal.vt_write(format!("line {n}\r\n").as_bytes());
+        }
+        terminal.scroll_viewport(crate::vt::terminal::ScrollViewport::Delta(-2));
+        assert_eq!(
+            route_input(&mut terminal, vec![Event::Focus(true)], (20, 4))?,
+            vec![Event::Focus(true)]
+        );
+        // Focus changes do not move a scrolled-back viewport.
+        assert!(!terminal.is_viewport_active()?);
+        terminal.vt_write(b"\x1b[?1004h");
+        assert_eq!(
+            route_input(
+                &mut terminal,
+                vec![Event::Focus(true), Event::Focus(false)],
+                (20, 4)
+            )?,
+            vec![
+                Event::Raw(b"\x1b[I".to_vec()),
+                Event::Focus(true),
+                Event::Raw(b"\x1b[O".to_vec()),
+                Event::Focus(false)
+            ]
+        );
         Ok(())
     }
 

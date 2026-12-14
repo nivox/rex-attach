@@ -126,7 +126,10 @@ While attached, press **Ctrl-B**, release it, then:
 | `n` / `p` | Next / previous tab |
 
 **Attachment takes ownership and resizes the block to your terminal.** Other
-clients see that shared size. Browser previews and text captures are read-only;
+clients see that shared size. When your terminal regains focus after another
+client (such as the Rex app) took the block, rex-attach takes it back and
+reapplies your terminal's size; this needs a terminal that supports focus
+reporting. Browser previews and text captures are read-only;
 they leave ownership, size, and focus unchanged. To print the initial screen:
 
 ```sh

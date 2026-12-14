@@ -21,6 +21,18 @@ pub async fn resize(
     Ok(())
 }
 
+/// Take ownership and submit the outer terminal size, so the block follows
+/// whichever attached terminal the user is looking at.
+pub async fn reclaim(target: &Target, control: &mut protocol::Control) -> Result<()> {
+    control
+        .call(
+            "session.own_block",
+            json!({"session_id":target.session,"block_ids":[target.block],"mode":"take"}),
+        )
+        .await?;
+    resize(target, control, crate::tty::size()?).await
+}
+
 /// Attach for one operation and always await detach, including operation failure.
 /// Cancellation drops this future: callers must then drop its dedicated connection.
 pub async fn with_session<T>(

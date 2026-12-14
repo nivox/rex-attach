@@ -71,6 +71,13 @@ def main():
             set_size(second['slave'], 100, 30)
             os.kill(second['process'].pid, signal.SIGWINCH)
             wait(lambda:dimensions()==(100,30), 'local terminal resize updates shared block')
+            assert b'\x1b[?1004h' in first['output'] and b'\x1b[?1004h' in second['output']
+            second_owner = owner()
+            os.write(first['master'], b'\x1b[I')
+            wait(lambda:dimensions()==(80,24) and owner()==first_owner, 'focus-in reclaims ownership and size')
+            os.write(first['master'], b'\x1b[O')
+            os.write(second['master'], b'\x1b[I')
+            wait(lambda:dimensions()==(100,30) and owner()==second_owner, 'focus-in on the other terminal reclaims it back')
             os.write(second['master'], b'\x02d')
             wait(lambda:visible(second,b'Detach from a block with') and dimensions()==(80,24) and owner()==first_owner, 'detach returns ownership and original requested size')
             os.write(second['master'], b'\x1b')
@@ -87,7 +94,7 @@ def main():
             assert first['process'].returncode==0
             assert termios.tcgetattr(first['slave'])==first['before']
             assert fcntl.fcntl(first['slave'],fcntl.F_GETFL)==first['flags']
-            print('PASS: two-client attach sizing, SIGWINCH resize, ownership/size restoration on detach, read-only capture, --take compatibility, terminal cleanup')
+            print('PASS: two-client attach sizing, SIGWINCH resize, focus-in reclaim, ownership/size restoration on detach, read-only capture, --take compatibility, terminal cleanup')
     finally:
         for client in clients:
             if client['process'].poll() is None: client['process'].kill();client['process'].wait()
